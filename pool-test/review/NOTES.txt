@@ -1,0 +1,26 @@
+Reviewer's raw material (independent of RESULTS.md / CONTROLS.md / ../pool-test-loadgen).
+run.sh   : fresh app per run (existing Release build, not rebuilt), Logging Warning, container asyncval-review-pg (postgres:17 defaults:
+           max_connections=100, superuser_reserved_connections=3), roles appuser/otheruser created by hand.
+drive.py : load + /ping victim (serial) + DB victim (otheruser, new non-pooled connection every 100 ms).
+results.jsonl labels:
+  e1  one 2000-item POST, superuser, default pool, delay 0/5/20/100 ms, 5 reps
+  e2  same, delay 10/50/200/500/1000 ms, 3 reps
+  e3  2000 one-item POSTs, concurrency 100 and 2000, delay 100/20 ms (d20 c2000 r3 lost to client port exhaustion)
+  e4  INVALID: client-side ephemeral port exhaustion after the e3 c2000 runs (WinError 52 / WSAEADDRINUSE); superseded by e4b
+  e4b non-superuser app role, Maximum Pool Size 100/50/20, delay 100 ms, 3 reps
+  e5  K parallel big requests / 5000 items / pool 20 with K=2
+  e6  length cap: [MaxLength(100)] on the parameter, on the DTO property, and a user endpoint filter; 2000 items
+  e7  per-request bound CHECK_CONCURRENCY=16, delay 100 ms, 2 reps (run after reading the write-ups, to check their C4)
+  e8  (no result line) 'Max Pool Size=20' keyword: app fails at startup with ArgumentException "Couldn't set max pool size" (Npgsql 11)
+
+Reviewer conclusion from e1-e6 (raw data committed in 4dbf900 before RESULTS.md / CONTROLS.md were read; text written after):
+  effective fan-out per request ~ min(N, check latency / per-item start cost); start cost ~0.35 ms here, so one 2000-item list
+  holds 5-9 / 20-28 / 40 / 60-77 connections at 0 / 5 / 10 / 20 ms and fills the 100-pool only from ~50 ms.
+  DB-level refusals = pool size vs max_connections (reproduced by 100-way ordinary traffic; gone at pool 20/50).
+  List-specific = queue depth: one request supplies N-way concurrency (2000 concurrent single requests reproduce it).
+  [MaxLength] on parameter/DTO and a user endpoint filter do not stop the checks (totalStarted=2000, then 400).
+  e9  ordinary control for the non-superuser/default-pool failure: 2000 one-item POSTs, concurrency 100, appuser, pool 100, 100 ms:
+      86-90 requests per run fail 500 with 53300 too -> config artifact (pool 100 > max_connections - 3), not list-specific;
+      list-specific part: one failing item fails the whole list request.
+  e10 10 reps, one 2000-item list at 20 ms: 9 runs 71-78 connections; 1 run (r4) stalled to 2.3 s, filled the pool (895 waiters),
+      17 refusals. Same as the e6-capped-dto-d20-r2 outlier. Ran with ~6000 TIME_WAIT sockets left by e9, so possibly a host hiccup.

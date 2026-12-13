@@ -1,0 +1,8 @@
+bin/
+obj/
+*.log
+resp-*
+code-*
+big*.txt
+bigcode*
+logs/
